@@ -1,0 +1,8 @@
+# ChromaDB 向量库配置
+persist_directory: "data/chroma_db"
+chunk_size: 500
+chunk_overlap: 50
+separator: "\n"
+k: 4
+md5_hex_store: "data/md5_hex_store.txt"
+collection_name: "robot_knowledge"

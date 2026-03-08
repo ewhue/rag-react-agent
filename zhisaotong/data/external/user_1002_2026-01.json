@@ -1,0 +1,68 @@
+{
+  "user_id": "1002",
+  "month": "2026-01",
+  "device_model": "智扫通 S5 Max",
+  "device_sn": "ZST131350",
+  "summary": {
+    "total_clean_days": 24,
+    "total_days_in_month": 30,
+    "clean_rate": 84.2,
+    "total_clean_area_m2": 1608,
+    "avg_daily_clean_area_m2": 91.7,
+    "total_runtime_hours": 28.4
+  },
+  "consumables": {
+    "main_brush": {
+      "remaining_life_percent": 66,
+      "status": "正常",
+      "used_hours": 150,
+      "recommend_replace_hours": 300
+    },
+    "side_brush": {
+      "remaining_life_percent": 27,
+      "status": "正常",
+      "used_hours": 148,
+      "recommend_replace_hours": 200
+    },
+    "filter": {
+      "remaining_life_percent": 38,
+      "status": "正常",
+      "last_cleaned": "2026-01-10"
+    },
+    "dust_bin": {
+      "avg_daily_cleans": 3,
+      "last_cleaned": "2026-01-25"
+    },
+    "mop_pad": {
+      "remaining_life_percent": 66,
+      "status": "正常",
+      "last_cleaned": "2026-01-20"
+    }
+  },
+  "error_log": [
+    {
+      "date": "2026-01-05",
+      "error": "E001",
+      "desc": "被困住，请清理障碍物"
+    },
+    {
+      "date": "2026-01-18",
+      "error": "E003",
+      "desc": "尘盒已满，请及时清理"
+    }
+  ],
+  "cleaning_schedule": {
+    "mode": "每日自动",
+    "scheduled_times": [
+      "08:30",
+      "20:00"
+    ],
+    "coverage_rate_percent": 85.1
+  },
+  "environment": {
+    "floor_type": "瓷砖",
+    "room_count": 4,
+    "has_pets": true,
+    "avg_dust_level": "高"
+  }
+}
