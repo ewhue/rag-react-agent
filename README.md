@@ -87,7 +87,7 @@ zhisaotong/
 │   ├── report_prompt.txt           # 报告生成模式 System Prompt
 │   └── rag_summarize.txt           # RAG 检索总结 Prompt
 ├── data/                           # 知识库与用户数据
-│   ├── external/                   # 用户使用记录 (JSON)
+│   ├── external/                   # 用户遥测与维保记录 (JSON)
 │   ├── 选购指南.txt                 # 知识文档
 │   ├── 故障排除.txt
 │   └── 维护保养.txt
@@ -99,7 +99,6 @@ zhisaotong/
 │   ├── path_tool.py                # 路径工具
 │   └── chain_debug.py              # LangChain 链路调试
 ├── app.py                          # Streamlit 应用入口
-├── requirements.txt                # Python 依赖
 └── .env.example                    # 环境变量模板
 ```
 
@@ -185,8 +184,8 @@ llm:
 ### 1. 克隆项目
 
 ```bash
-git clone https://github.com/your-username/zhisaotong-agent.git
-cd zhisaotong-agent
+git clone https://github.com/ewhue/rag-react-agent.git
+cd rag-react-agent
 ```
 
 ### 2. 安装依赖

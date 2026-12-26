@@ -2,9 +2,15 @@
 ReAct Agent - 智扫通核心对话 Agent
 支持流式输出、工具调用、双模式（Q&A / 报告生成）
 """
-from langchain.agents import AgentExecutor, create_tool_calling_agent
+from typing import Any
+
+try:
+    from langchain_classic.agents import AgentExecutor, create_tool_calling_agent
+except ImportError:
+    from langchain.agents import AgentExecutor, create_tool_calling_agent
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
 from agent.tools.agent_tools import (
     rag_summarize,
@@ -38,8 +44,8 @@ ALL_TOOLS = [
 class ReactAgent:
     """
     智扫通 ReAct Agent
-    - 自动判断是 Q&A 模式还是报告生成模式
-    - 支持 Streamlit 流式输出
+    - 自动判断是 Q&A 模式还是报告生成模式，并缓存双 Prompt Executor
+    - 支持干净的流式输出（过滤 Tool Calling 中间原始状态块）
     - 完整工具调用链
     """
 
@@ -48,8 +54,15 @@ class ReactAgent:
         self.tools = ALL_TOOLS
         self._main_prompt_text = load_system_prompts()
         self._report_prompt_text = load_report_prompts()
+        self._prompt_texts: dict[str, str] = {
+            "main": self._main_prompt_text,
+            "report": self._report_prompt_text,
+        }
         self._current_mode = "main"
-        self._agent_executor = self._build_agent(self._main_prompt_text)
+        self._executors: dict[str, AgentExecutor] = {
+            "main": self._build_agent(self._main_prompt_text),
+        }
+        self._agent_executor = self._executors["main"]
         logger.info("[ReactAgent] 初始化完成")
 
     def _build_agent(self, system_prompt: str) -> AgentExecutor:
@@ -72,32 +85,116 @@ class ReactAgent:
         return executor
 
     def _switch_mode_if_needed(self, user_message: str):
-        """根据用户消息动态切换 Agent 模式"""
-        mode, is_report = report_prompt_switch(user_message)
+        """根据用户消息动态切换 Agent 模式，并复用已缓存的 Executor"""
+        mode, _ = report_prompt_switch(user_message)
+        if mode not in self._executors:
+            self._executors[mode] = self._build_agent(self._prompt_texts[mode])
+            logger.info(f"[ReactAgent] 首次构建并缓存 Executor: {mode}")
         if mode != self._current_mode:
             self._current_mode = mode
-            system_prompt = (
-                self._report_prompt_text if is_report
-                else self._main_prompt_text
-            )
-            self._agent_executor = self._build_agent(system_prompt)
             logger.info(f"[ReactAgent] 已切换模式: {mode}")
+        self._agent_executor = self._executors[mode]
+
+    @staticmethod
+    def _is_intermediate_message(msg: Any) -> bool:
+        """判断消息是否为应过滤的中间态/工具观测/非最终助手消息"""
+        if isinstance(msg, (ToolMessage, HumanMessage, SystemMessage)):
+            return True
+
+        msg_type = getattr(msg, "type", "")
+        if msg_type in ("tool", "function", "human", "system"):
+            return True
+
+        if isinstance(msg, dict):
+            role = msg.get("role")
+            if role in ("tool", "function", "user", "system"):
+                return True
+            if role is not None and role not in ("assistant", "ai"):
+                return True
+            if msg.get("tool_calls") or msg.get("invalid_tool_calls"):
+                return True
+            additional = msg.get("additional_kwargs") or {}
+            if additional.get("tool_calls") or additional.get("function_call"):
+                return True
+            return False
+
+        if getattr(msg, "tool_calls", None) or getattr(msg, "invalid_tool_calls", None):
+            return True
+        if getattr(msg, "tool_call_chunks", None):
+            return True
+        additional = getattr(msg, "additional_kwargs", None) or {}
+        if additional.get("tool_calls") or additional.get("function_call"):
+            return True
+        if msg_type and msg_type not in ("ai", "AIMessageChunk"):
+            return True
+
+        return False
+
+    @staticmethod
+    def _extract_message_text(msg: Any) -> str:
+        """从 LangChain 消息或字典中安全提取纯文本内容"""
+        content = msg.get("content", "") if isinstance(msg, dict) else getattr(msg, "content", "")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts: list[str] = []
+            for block in content:
+                if isinstance(block, str):
+                    parts.append(block)
+                elif isinstance(block, dict) and block.get("type") in (None, "text"):
+                    text = block.get("text", "")
+                    if text:
+                        parts.append(str(text))
+            return "".join(parts)
+        return ""
+
+    @classmethod
+    def extract_final_stream_text(cls, chunk: Any) -> str:
+        """
+        从 AgentExecutor.stream() 输出块中提取面向用户的最终干净文本，
+        过滤 Tool Calling actions/steps/ToolMessage 等中间状态块。
+        """
+        if isinstance(chunk, str):
+            return chunk
+        if not isinstance(chunk, dict):
+            return ""
+
+        # 最终输出字段优先（避免同块内 messages 重复输出）
+        if "output" in chunk:
+            output = chunk.get("output")
+            return output if isinstance(output, str) else ""
+
+        # 明确丢弃 Tool Calling 调度与工具观察结果中间块
+        if "actions" in chunk or "steps" in chunk or "intermediate_steps" in chunk:
+            return ""
+
+        if "messages" in chunk and isinstance(chunk["messages"], list):
+            parts: list[str] = []
+            for msg in chunk["messages"]:
+                if cls._is_intermediate_message(msg):
+                    continue
+                text = cls._extract_message_text(msg)
+                if text:
+                    parts.append(text)
+            return "".join(parts)
+
+        return ""
 
     def execute_stream(self, user_message: str, chat_history: list = None):
         """
-        流式执行 Agent，逐步 yield 输出内容
-        
+        流式执行 Agent，逐步 yield 最终干净输出内容
+
         Args:
             user_message: 用户当前输入
             chat_history: 历史消息列表 [{"role": "user/assistant", "content": "..."}]
-        
+
         Yields:
-            str: 生成的文本片段
+            str: 生成的干净文本片段
         """
         if chat_history is None:
             chat_history = []
 
-        # 切换模式
+        # 切换模式（复用缓存 Executor）
         self._switch_mode_if_needed(user_message)
 
         # 转换历史消息格式
@@ -117,18 +214,13 @@ class ReactAgent:
         logger.info(f"[ReactAgent] 开始流式执行 | 模式={self._current_mode} | 输入={user_message[:80]}")
 
         try:
-            # 使用 stream 方法支持流式输出
             for chunk in self._agent_executor.stream({
                 "input": user_message,
                 "chat_history": lc_history,
             }):
-                # 提取文本内容
-                if "output" in chunk:
-                    yield chunk["output"]
-                elif isinstance(chunk, dict) and "messages" in chunk:
-                    for msg in chunk["messages"]:
-                        if hasattr(msg, "content") and msg.content:
-                            yield msg.content
+                text = self.extract_final_stream_text(chunk)
+                if text:
+                    yield text
 
         except Exception as e:
             error_msg = f"抱歉，处理您的请求时遇到了问题：{str(e)}"
