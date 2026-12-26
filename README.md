@@ -25,7 +25,8 @@
 | 🏭 **多模型工厂模式** | 统一适配 OpenAI / 通义千问 / 智谱 GLM 等主流大模型，一键切换 |
 | 🔄 **流式输出** | 支持 Streaming 实时输出，提升用户体验 |
 | 📊 **个性化报告** | 根据用户使用数据自动生成月度报告与保养优化建议 |
-| 🛡️ **工程化设计** | MD5 文件去重、消息历史裁剪、工具调用监控、链路日志追踪、YAML 配置分离 |
+| 🛡️ **工程化设计** | MD5 文件去重、消息历史裁剪、`@monitor_tool` 耗时与 Trace 观测、结构化错误降级、YAML 配置分离 |
+| 🧪 **离线测试覆盖** | `pytest` 单元测试覆盖单例缓存、流式过滤、观测队列与确定性遥测夹具 |
 
 ---
 
@@ -66,40 +67,43 @@
 ## 📂 项目结构
 
 ```
-zhisaotong/
-├── agent/                          # Agent 核心模块
-│   ├── react_agent.py              # ReAct Agent：模式切换、流式执行、历史管理
-│   └── tools/
-│       ├── agent_tools.py          # 工具集：RAG检索/天气/用户信息/外部数据
-│       └── middleware.py           # 中间件：监控装饰器/日志/意图识别/历史裁剪
-├── rag/                            # RAG 检索增强生成模块
-│   ├── rag_service.py              # RAG Chain：检索 → 格式化 → Prompt → LLM
-│   └── vector_store.py             # 向量库管理：加载/分割/去重(MD5)/持久化
-├── model/                          # 模型工厂
-│   └── factory.py                  # 统一创建 Chat Model 和 Embedding Model
-├── config/                         # YAML 配置中心
-│   ├── agent.yml                   # LLM 提供商、模型、参数配置
-│   ├── chroma.yml                  # 向量库分割策略与检索参数
-│   ├── prompts.yml                 # 提示词文件路径映射
-│   └── rag.yml                     # 知识库数据源配置
-├── prompts/                        # 提示词模板
-│   ├── main_prompt.txt             # 主对话模式 System Prompt
-│   ├── report_prompt.txt           # 报告生成模式 System Prompt
-│   └── rag_summarize.txt           # RAG 检索总结 Prompt
-├── data/                           # 知识库与用户数据
-│   ├── external/                   # 用户遥测与维保记录 (JSON)
-│   ├── 选购指南.txt                 # 知识文档
-│   ├── 故障排除.txt
-│   └── 维护保养.txt
-├── utils/                          # 工具类库
-│   ├── config_handler.py           # YAML 配置加载器
-│   ├── file_handler.py             # 文件处理 + MD5 去重
-│   ├── prompt_loader.py            # 提示词模板加载器
-│   ├── logger_handler.py           # 统一日志
-│   ├── path_tool.py                # 路径工具
-│   └── chain_debug.py              # LangChain 链路调试
-├── app.py                          # Streamlit 应用入口
-└── .env.example                    # 环境变量模板
+├── zhisaotong/
+│   ├── agent/                      # Agent 核心模块
+│   │   ├── react_agent.py          # ReAct Agent：双 Executor 缓存、流式过滤、历史管理
+│   │   └── tools/
+│   │       ├── agent_tools.py      # 工具集：RAG单例检索/天气/位置/结构化遥测诊断
+│   │       └── middleware.py       # 中间件：@monitor_tool Trace队列/异常兜底/模式切换
+│   ├── rag/                        # RAG 检索增强生成模块
+│   │   ├── rag_service.py          # RAG Chain + 线程安全单例 get_rag_service()
+│   │   └── vector_store.py         # 向量库管理：加载/分割/去重(MD5)/持久化
+│   ├── model/                      # 模型工厂
+│   │   └── factory.py              # 统一创建 Chat Model 和 Embedding Model
+│   ├── config/                     # YAML 配置中心
+│   │   ├── agent.yml               # LLM 提供商、模型、参数配置
+│   │   ├── chroma.yml              # 向量库分割策略与检索参数
+│   │   ├── prompts.yml             # 提示词文件路径映射
+│   │   └── rag.yml                 # 知识库数据源配置
+│   ├── prompts/                    # 提示词模板
+│   │   ├── main_prompt.txt         # 主对话模式 System Prompt
+│   │   ├── report_prompt.txt       # 报告生成模式 System Prompt
+│   │   └── rag_summarize.txt       # RAG 检索总结 Prompt
+│   ├── data/                       # 知识库与用户遥测数据
+│   │   ├── external/               # 用户月度遥测记录 (user_*.json)
+│   │   ├── 选购指南.txt             # 知识文档
+│   │   ├── 故障排除.txt
+│   │   └── 维护保养.txt
+│   ├── utils/                      # 工具类库
+│   │   ├── config_handler.py       # YAML 配置加载器
+│   │   ├── file_handler.py         # 文件处理 + MD5 去重
+│   │   ├── prompt_loader.py        # 提示词模板加载器
+│   │   ├── logger_handler.py       # 统一日志
+│   │   ├── path_tool.py            # 路径工具
+│   │   └── chain_debug.py          # LangChain 链路调试
+│   ├── app.py                      # Streamlit 应用入口
+│   └── .env.example                # 环境变量模板
+├── tests/
+│   └── test_agent_tools.py         # 离线单元测试（单例缓存/监控/确定性工具/流式过滤）
+└── requirements.txt                # 统一 Python 依赖清单
 ```
 
 ---
@@ -156,9 +160,11 @@ chain = (
           报告生成模式           智能问答模式
 ```
 
-- **意图识别**：基于关键词匹配（14 个报告类触发词），运行时切换 Agent 行为
+- **意图识别**：基于关键词匹配（14 个报告类触发词），动态切换并复用缓存的 `main` / `report` 双 Prompt `AgentExecutor`
+- **流式过滤**：`ReactAgent.execute_stream()` 过滤 `actions`、`steps` 与 `ToolMessage` 中间原始状态块，仅在最终回复阶段输出干净文本
 - **历史裁剪**：自动控制 Context Window，保留 System 消息 + 最近 N 轮对话
-- **工具监控**：装饰器模式，记录每次工具调用的耗时与状态
+- **工具监控与降级**：`@monitor_tool` 使用高精度 `time.perf_counter()` 记录毫秒级耗时与内存 Trace 队列，并在异常时返回结构化降级 JSON 防止 Agent 崩溃
+- **确定性遥测与单例缓存**：`get_rag_service()` 通过线程锁 + `@functools.lru_cache(maxsize=1)` 避免重复初始化 Embedding 与 ChromaDB；外部遥测支持通过环境变量（`ZST_TELEMETRY_API_URL` / `ZST_TELEMETRY_DIR` / `ZST_WEATHER_API_URL`）接入真实数据源，离线状态使用可复现的 `deterministic fixture` 并计算结构化诊断指标
 
 ### 4. 多模型适配 — 工厂模式
 
@@ -209,6 +215,18 @@ streamlit run app.py
 ```
 
 浏览器访问 `http://localhost:8501` 即可开始对话。
+
+### 5. 运行单元测试（离线可运行）
+
+```bash
+python -m pytest -v
+```
+
+单元测试位于 `tests/test_agent_tools.py`，可在无外部 API Key 条件下离线验证：
+- `@monitor_tool` 毫秒级耗时统计、内存 Trace 队列与异常结构化降级
+- `get_rag_service()` 线程安全单例缓存（并发调用仅初始化一次）
+- `get_weather` / `get_user_location` / `fetch_external_data` 确定性夹具、环境变量接入与结构化诊断指标
+- `ReactAgent.execute_stream()` 中间消息过滤与双 Executor 缓存
 
 ---
 
