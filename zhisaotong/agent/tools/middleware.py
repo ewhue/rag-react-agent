@@ -1,34 +1,167 @@
 """
 中间件 - Agent 调用监控、日志记录、提示词动态切换
 """
-import time
 import functools
+import json
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
 from typing import Any
 from utils.logger_handler import logger
 
 
 # ─────────────────────────────────────────────
-# 1. 工具调用监控装饰器
+# 1. 工具调用监控装饰器与内存 Trace 队列
 # ─────────────────────────────────────────────
-def monitor_tool(func):
+_TRACE_MAXLEN = 500
+_trace_lock = threading.Lock()
+_tool_traces: deque[dict[str, Any]] = deque(maxlen=_TRACE_MAXLEN)
+
+
+def _format_args_preview(args: tuple[Any, ...], kwargs: dict[str, Any], max_len: int = 160) -> str:
+    """安全格式化工具入参预览，避免超长或异常对象阻塞日志"""
+    try:
+        preview = f"args={args!r}, kwargs={kwargs!r}"
+    except Exception:
+        preview = "<unrepresentable args>"
+    if len(preview) > max_len:
+        return preview[: max_len - 3] + "..."
+    return preview
+
+
+def get_tool_traces(limit: int | None = None) -> list[dict[str, Any]]:
     """
-    监控工具调用：记录调用时间、耗时、成功/失败状态
+    获取内存中的工具调用 trace 记录快照（按时间升序）。
+    Args:
+        limit: 可选返回最近 N 条；None 表示返回队列中全部记录。
     """
-    @functools.wraps(func)
-    def wrapper(*args, **kwargs):
-        tool_name = func.__name__
-        start_time = time.time()
-        logger.info(f"[Monitor] ⚡ 工具调用开始: {tool_name} | 参数: {args} {kwargs}")
-        try:
-            result = func(*args, **kwargs)
-            elapsed = round((time.time() - start_time) * 1000, 2)
-            logger.info(f"[Monitor] ✅ 工具调用成功: {tool_name} | 耗时: {elapsed}ms")
-            return result
-        except Exception as e:
-            elapsed = round((time.time() - start_time) * 1000, 2)
-            logger.error(f"[Monitor] ❌ 工具调用失败: {tool_name} | 耗时: {elapsed}ms | 错误: {str(e)}")
-            raise
-    return wrapper
+    with _trace_lock:
+        records = list(_tool_traces)
+    if limit is None:
+        return records
+    if limit <= 0:
+        return []
+    return records[-limit:]
+
+
+def clear_tool_traces() -> None:
+    """清空内存工具调用 trace 队列"""
+    with _trace_lock:
+        _tool_traces.clear()
+
+
+def get_tool_metrics_summary() -> dict[str, Any]:
+    """统计内存 trace 队列中的工具调用聚合指标"""
+    records = get_tool_traces()
+    total = len(records)
+    if total == 0:
+        return {
+            "total_calls": 0,
+            "success_count": 0,
+            "error_count": 0,
+            "avg_duration_ms": 0.0,
+            "max_duration_ms": 0.0,
+            "by_tool": {},
+        }
+
+    success_count = sum(1 for r in records if r["status"] == "success")
+    error_count = total - success_count
+    durations = [float(r["duration_ms"]) for r in records]
+    by_tool: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        name = rec["tool"]
+        bucket = by_tool.setdefault(
+            name,
+            {"calls": 0, "success": 0, "errors": 0, "total_duration_ms": 0.0},
+        )
+        bucket["calls"] += 1
+        if rec["status"] == "success":
+            bucket["success"] += 1
+        else:
+            bucket["errors"] += 1
+        bucket["total_duration_ms"] = round(
+            bucket["total_duration_ms"] + float(rec["duration_ms"]), 3
+        )
+
+    for bucket in by_tool.values():
+        bucket["avg_duration_ms"] = round(bucket["total_duration_ms"] / bucket["calls"], 3)
+
+    return {
+        "total_calls": total,
+        "success_count": success_count,
+        "error_count": error_count,
+        "avg_duration_ms": round(sum(durations) / total, 3),
+        "max_duration_ms": round(max(durations), 3),
+        "by_tool": by_tool,
+    }
+
+
+def monitor_tool(func=None, *, raise_on_error: bool = False):
+    """
+    监控工具调用装饰器：
+    - 使用 time.perf_counter() 统计高精度毫秒耗时
+    - 记录调用时间、状态、耗时到线程安全内存 trace 队列
+    - 捕获异常并返回结构化友好错误提示（防止 Agent 崩溃），可选 raise_on_error=True 透传
+    """
+    def decorator(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            tool_name = fn.__name__
+            start_perf = time.perf_counter()
+            timestamp = datetime.now(timezone.utc).isoformat()
+            args_preview = _format_args_preview(args, kwargs)
+            logger.info(f"[Monitor] ⚡ 工具调用开始: {tool_name} | 参数: {args_preview}")
+
+            try:
+                result = fn(*args, **kwargs)
+                elapsed_ms = round((time.perf_counter() - start_perf) * 1000, 3)
+                with _trace_lock:
+                    _tool_traces.append({
+                        "tool": tool_name,
+                        "status": "success",
+                        "duration_ms": elapsed_ms,
+                        "timestamp": timestamp,
+                        "args_preview": args_preview,
+                        "error_type": None,
+                        "error": None,
+                    })
+                logger.info(f"[Monitor] ✅ 工具调用成功: {tool_name} | 耗时: {elapsed_ms}ms")
+                return result
+            except Exception as exc:
+                elapsed_ms = round((time.perf_counter() - start_perf) * 1000, 3)
+                with _trace_lock:
+                    _tool_traces.append({
+                        "tool": tool_name,
+                        "status": "error",
+                        "duration_ms": elapsed_ms,
+                        "timestamp": timestamp,
+                        "args_preview": args_preview,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    })
+                logger.error(
+                    f"[Monitor] ❌ 工具调用失败: {tool_name} | 耗时: {elapsed_ms}ms | "
+                    f"类型: {type(exc).__name__} | 错误: {exc}"
+                )
+                if raise_on_error:
+                    raise
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "tool": tool_name,
+                        "error_type": type(exc).__name__,
+                        "message": f"工具 {tool_name} 执行失败，已安全降级处理：{exc}",
+                        "duration_ms": elapsed_ms,
+                    },
+                    ensure_ascii=False,
+                )
+
+        return wrapper
+
+    if func is not None:
+        return decorator(func)
+    return decorator
 
 
 # ─────────────────────────────────────────────

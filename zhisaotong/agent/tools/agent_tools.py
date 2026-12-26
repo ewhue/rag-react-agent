@@ -8,6 +8,7 @@ import random
 from datetime import datetime
 from langchain_core.tools import tool
 
+from agent.tools.middleware import monitor_tool
 from utils.logger_handler import logger
 from utils.path_tool import get_abs_path
 
@@ -16,6 +17,7 @@ from utils.path_tool import get_abs_path
 # 1. RAG 知识库检索工具
 # ─────────────────────────────────────────────
 @tool
+@monitor_tool
 def rag_summarize(query: str) -> str:
     """
     从扫地/扫拖机器人知识库中检索专业信息并生成回答。
@@ -24,19 +26,17 @@ def rag_summarize(query: str) -> str:
         query: 与用户问题相关的核心检索词（纯文本字符串）
     """
     logger.info(f"[Tool:rag_summarize] query={query}")
-    try:
-        from rag.rag_service import RagSummarizeService
-        svc = RagSummarizeService()
-        return svc.rag_summarize(query)
-    except Exception as e:
-        logger.error(f"[Tool:rag_summarize] 调用失败: {e}")
-        return f"知识库检索失败，请稍后再试。"
+    from rag.rag_service import get_rag_service
+
+    svc = get_rag_service()
+    return svc.rag_summarize(query)
 
 
 # ─────────────────────────────────────────────
 # 2. 天气查询工具
 # ─────────────────────────────────────────────
 @tool
+@monitor_tool
 def get_weather(city: str) -> str:
     """
     获取指定城市的当前天气信息（温度、湿度、天气状况）。
@@ -67,6 +67,7 @@ def get_weather(city: str) -> str:
 # 3. 用户位置获取工具
 # ─────────────────────────────────────────────
 @tool
+@monitor_tool
 def get_user_location() -> str:
     """
     获取当前用户的所在城市信息。
@@ -94,6 +95,7 @@ def set_current_user_id(user_id: str):
 
 
 @tool
+@monitor_tool
 def get_user_id() -> str:
     """
     获取当前发起请求的用户唯一标识（用户ID，数字字符串格式）。
@@ -108,6 +110,7 @@ def get_user_id() -> str:
 # 5. 当前月份获取工具
 # ─────────────────────────────────────────────
 @tool
+@monitor_tool
 def get_current_month() -> str:
     """
     获取系统当前月份，格式为 YYYY-MM（如 2025-06）。
@@ -123,6 +126,7 @@ def get_current_month() -> str:
 # 6. 外部数据获取工具（机器使用记录）
 # ─────────────────────────────────────────────
 @tool
+@monitor_tool
 def fetch_external_data(user_id: str, month: str) -> str:
     """
     获取指定用户在指定月份的扫地/扫拖机器人完整使用记录。
