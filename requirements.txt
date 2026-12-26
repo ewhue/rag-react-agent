@@ -3,7 +3,11 @@ langchain>=0.3.0
 langchain-core>=0.3.0
 langchain-community>=0.3.0
 langchain-openai>=0.2.0
+langchain-text-splitters>=0.3.0
 langchain-chroma>=0.1.0
+
+# 若使用 LangChain 1.x，需要兼容包提供 AgentExecutor / create_tool_calling_agent
+# langchain-classic>=1.0.0
 
 # 向量数据库
 chromadb>=0.5.0
@@ -17,6 +21,9 @@ python-dotenv>=1.0.0
 
 # 文档加载
 pypdf>=4.0.0
+
+# 测试
+pytest>=8.0.0
 
 # 可选：DashScope (阿里云 Qwen)
 # dashscope>=1.20.0

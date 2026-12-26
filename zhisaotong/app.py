@@ -15,6 +15,7 @@ load_dotenv()
 import streamlit as st
 from agent.react_agent import ReactAgent
 from agent.tools.agent_tools import set_current_user_id
+from rag.rag_service import reset_rag_service_cache
 from rag.vector_store import VectorStoreService
 from utils.logger_handler import logger
 
@@ -104,6 +105,7 @@ with st.sidebar:
             try:
                 vs = VectorStoreService()
                 vs.load_document()
+                reset_rag_service_cache()
                 st.session_state.kb_loaded = True
                 st.success("✅ 知识库加载完成！")
                 logger.info("知识库加载成功")

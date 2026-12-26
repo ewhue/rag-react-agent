@@ -37,7 +37,7 @@ utils/
 
 ### 1. 安装依赖
 ```bash
-pip install -r requirements.txt
+pip install -r ../requirements.txt
 ```
 
 ### 2. 配置 API Key
@@ -109,8 +109,7 @@ zhisaotong/
 │   └── rag.yml               # RAG 配置
 ├── data/
 │   ├── external/             # 用户使用数据（JSON）
-│   ├── 扫地机器人100问.txt   # 知识库文档
-│   ├── 故障排除.txt
+│   ├── 故障排除.txt          # 知识库文档
 │   ├── 维护保养.txt
 │   └── 选购指南.txt
 ├── logs/                     # 运行日志
@@ -130,7 +129,6 @@ zhisaotong/
 │   ├── path_tool.py
 │   └── prompt_loader.py
 ├── app.py                    # Streamlit 主应用
-├── requirements.txt
 └── README.md
 ```
 

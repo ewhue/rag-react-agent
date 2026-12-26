@@ -2,8 +2,16 @@
 向量存储服务 - 管理知识库文档的向量化与检索
 """
 import os
-from langchain_chroma import Chroma
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+
+try:
+    from langchain_chroma import Chroma
+except ImportError:
+    from langchain_community.vectorstores import Chroma
+
+try:
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+except ImportError:
+    from langchain.text_splitter import RecursiveCharacterTextSplitter
 
 from utils.config_handler import chroma_conf, rag_conf
 from utils.path_tool import get_abs_path, get_data_dir
@@ -90,7 +98,9 @@ class VectorStoreService:
         md5_store_path = get_abs_path(chroma_conf["md5_hex_store"])
         if not os.path.exists(md5_store_path):
             # 文件不存在，创建空文件
-            open(md5_store_path, "w", encoding="utf-8").close()
+            os.makedirs(os.path.dirname(md5_store_path), exist_ok=True)
+            with open(md5_store_path, "w", encoding="utf-8"):
+                pass
             return False
         with open(md5_store_path, "r", encoding="utf-8") as f:
             for line in f.readlines():
