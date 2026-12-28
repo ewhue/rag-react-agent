@@ -19,6 +19,7 @@ from agent.tools.agent_tools import (
     get_user_id,
     get_current_month,
     fetch_external_data,
+    user_context,
 )
 from agent.tools.middleware import (
     log_before_model,
@@ -79,7 +80,8 @@ class ReactAgent:
             tools=self.tools,
             verbose=True,
             handle_parsing_errors=True,
-            max_iterations=10,
+            max_iterations=6,
+            max_execution_time=30.0,
             return_intermediate_steps=False,
         )
         return executor
@@ -180,13 +182,19 @@ class ReactAgent:
 
         return ""
 
-    def execute_stream(self, user_message: str, chat_history: list = None):
+    def execute_stream(
+        self,
+        user_message: str,
+        chat_history: list = None,
+        user_id: str | None = None,
+    ):
         """
-        流式执行 Agent，逐步 yield 最终干净输出内容
+        流式执行 Agent，逐步 yield 最终干净输出内容（可选按请求绑定隔离 user_id 上下文）
 
         Args:
             user_message: 用户当前输入
             chat_history: 历史消息列表 [{"role": "user/assistant", "content": "..."}]
+            user_id: 可选请求级用户 ID（通过 ContextVar 隔离，避免并发串号）
 
         Yields:
             str: 生成的干净文本片段
@@ -214,24 +222,39 @@ class ReactAgent:
         logger.info(f"[ReactAgent] 开始流式执行 | 模式={self._current_mode} | 输入={user_message[:80]}")
 
         try:
-            for chunk in self._agent_executor.stream({
-                "input": user_message,
-                "chat_history": lc_history,
-            }):
-                text = self.extract_final_stream_text(chunk)
-                if text:
-                    yield text
+            if user_id is not None:
+                with user_context(user_id):
+                    for chunk in self._agent_executor.stream({
+                        "input": user_message,
+                        "chat_history": lc_history,
+                    }):
+                        text = self.extract_final_stream_text(chunk)
+                        if text:
+                            yield text
+            else:
+                for chunk in self._agent_executor.stream({
+                    "input": user_message,
+                    "chat_history": lc_history,
+                }):
+                    text = self.extract_final_stream_text(chunk)
+                    if text:
+                        yield text
 
         except Exception as e:
             error_msg = f"抱歉，处理您的请求时遇到了问题：{str(e)}"
             logger.error(f"[ReactAgent] 执行失败: {str(e)}")
             yield error_msg
 
-    def execute(self, user_message: str, chat_history: list = None) -> str:
+    def execute(
+        self,
+        user_message: str,
+        chat_history: list = None,
+        user_id: str | None = None,
+    ) -> str:
         """
         同步执行 Agent，返回完整回答字符串
         """
         result = ""
-        for chunk in self.execute_stream(user_message, chat_history):
+        for chunk in self.execute_stream(user_message, chat_history, user_id=user_id):
             result += chunk
         return result

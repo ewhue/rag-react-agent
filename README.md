@@ -25,8 +25,9 @@
 | 🏭 **多模型工厂模式** | 统一适配 OpenAI / 通义千问 / 智谱 GLM 等主流大模型，一键切换 |
 | 🔄 **流式输出** | 支持 Streaming 实时输出，提升用户体验 |
 | 📊 **个性化报告** | 根据用户使用数据自动生成月度报告与保养优化建议 |
-| 🛡️ **工程化设计** | MD5 文件去重、消息历史裁剪、`@monitor_tool` 耗时与 Trace 观测、结构化错误降级、YAML 配置分离 |
-| 🧪 **离线测试覆盖** | `pytest` 单元测试覆盖单例缓存、流式过滤、观测队列与确定性遥测夹具 |
+| 🛡️ **工程化设计** | MD5 文件去重、消息历史裁剪、`@monitor_tool` 耗时与 Trace 观测、结构化错误降级（含 `retryable` / `error_code`）、YAML 配置分离 |
+| 🔒 **并发安全与可观测** | 基于 `contextvars.ContextVar` 的异步/多线程用户上下文隔离、`AgentExecutor` 步数与超时熔断、Streamlit 侧边栏实时工具 Trace 监控面板 |
+| 🧪 **离线测试覆盖** | `pyproject.toml` 标准化打包；16 项 `pytest` 单元测试覆盖 10 并发线程/协程隔离、否定路由防护、流式过滤与安全诊断 |
 
 ---
 
@@ -102,8 +103,10 @@
 │   ├── app.py                      # Streamlit 应用入口
 │   └── .env.example                # 环境变量模板
 ├── tests/
-│   └── test_agent_tools.py         # 离线单元测试（单例缓存/监控/确定性工具/流式过滤）
-└── requirements.txt                # 统一 Python 依赖清单
+│   ├── test_agent_tools.py             # 离线单元测试（单例缓存/监控/确定性工具/流式过滤）
+│   └── test_concurrency_and_safety.py  # ContextVar 并发隔离/否定路由/降级协议/电机堵转诊断
+├── pyproject.toml                      # 标准包配置与 pytest pythonpath 定义
+└── requirements.txt                    # 统一 Python 依赖清单
 ```
 
 ---
@@ -160,11 +163,12 @@ chain = (
           报告生成模式           智能问答模式
 ```
 
-- **意图识别**：基于关键词匹配（14 个报告类触发词），动态切换并复用缓存的 `main` / `report` 双 Prompt `AgentExecutor`
-- **流式过滤**：`ReactAgent.execute_stream()` 过滤 `actions`、`steps` 与 `ToolMessage` 中间原始状态块，仅在最终回复阶段输出干净文本
+- **意图识别**：结合否定语境过滤与关键词匹配（支持过滤“不要/别/不用生成本月报告…”等否定指令），动态切换并复用缓存的 `main` / `report` 双 Prompt `AgentExecutor`
+- **流式过滤与防死循环**：`ReactAgent.execute_stream()` 过滤 `actions`、`steps` 与 `ToolMessage` 中间原始状态块，配合 `max_iterations=6` 与 `max_execution_time=30.0` 防重试死循环
 - **历史裁剪**：自动控制 Context Window，保留 System 消息 + 最近 N 轮对话
-- **工具监控与降级**：`@monitor_tool` 使用高精度 `time.perf_counter()` 记录毫秒级耗时与内存 Trace 队列，并在异常时返回结构化降级 JSON 防止 Agent 崩溃
-- **确定性遥测与单例缓存**：`get_rag_service()` 通过线程锁 + `@functools.lru_cache(maxsize=1)` 避免重复初始化 Embedding 与 ChromaDB；外部遥测支持通过环境变量（`ZST_TELEMETRY_API_URL` / `ZST_TELEMETRY_DIR` / `ZST_WEATHER_API_URL`）接入真实数据源，离线状态使用可复现的 `deterministic fixture` 并计算结构化诊断指标
+- **工具监控与可观测面板**：`@monitor_tool` 使用 `time.perf_counter()` 记录毫秒级耗时与内存 Trace 队列，异常降级返回带 `"retryable": false` 与 `"error_code"` 的结构化 JSON；Streamlit 侧边栏实时展示总调用、错误率、均/峰值耗时及最近 Trace
+- **并发安全隔离**：采用 `contextvars.ContextVar`（`user_context()`）替代共享全局变量，在多线程与 `asyncio` 协程并发下严格隔离 `user_id` 上下文
+- **确定性遥测与安全诊断**：`get_rag_service()` 通过线程锁 + `@functools.lru_cache(maxsize=1)` 避免重复初始化；`compute_telemetry_diagnostics` 额外支持电机堵转电流（`>2.8A`）与电池过温（`>52.0°C`）保护告警及限幅建议
 
 ### 4. 多模型适配 — 工厂模式
 
@@ -194,10 +198,11 @@ git clone https://github.com/ewhue/rag-react-agent.git
 cd rag-react-agent
 ```
 
-### 2. 安装依赖
+### 2. 安装依赖（支持可编辑包安装）
 
 ```bash
 pip install -r requirements.txt
+pip install -e . --no-build-isolation
 ```
 
 ### 3. 配置 API Key
@@ -216,17 +221,18 @@ streamlit run app.py
 
 浏览器访问 `http://localhost:8501` 即可开始对话。
 
-### 5. 运行单元测试（离线可运行）
+### 5. 运行单元测试（离线可运行，任意工作目录）
 
 ```bash
 python -m pytest -v
 ```
 
-单元测试位于 `tests/test_agent_tools.py`，可在无外部 API Key 条件下离线验证：
-- `@monitor_tool` 毫秒级耗时统计、内存 Trace 队列与异常结构化降级
-- `get_rag_service()` 线程安全单例缓存（并发调用仅初始化一次）
-- `get_weather` / `get_user_location` / `fetch_external_data` 确定性夹具、环境变量接入与结构化诊断指标
-- `ReactAgent.execute_stream()` 中间消息过滤与双 Executor 缓存
+单元测试（16 项离线用例）覆盖：
+- `@monitor_tool` 毫秒级耗时统计、Trace 队列与带 `retryable=false` / `error_code` 的降级 JSON
+- `contextvars.ContextVar` 10 线程并发与 `asyncio.gather` 协程隔离（零串号）
+- `report_prompt_switch` 否定指令过滤与防误切
+- `compute_telemetry_diagnostics` 电机堵转/电池过温告警与安全限幅建议
+- `get_rag_service()` 线程安全单例与 `ReactAgent.execute_stream()` 中间消息过滤
 
 ---
 
