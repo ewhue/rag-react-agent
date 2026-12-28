@@ -14,7 +14,11 @@ load_dotenv()
 
 import streamlit as st
 from agent.react_agent import ReactAgent
-from agent.tools.agent_tools import set_current_user_id
+from agent.tools.middleware import (
+    clear_tool_traces,
+    get_tool_metrics_summary,
+    get_tool_traces,
+)
 from rag.rag_service import reset_rag_service_cache
 from rag.vector_store import VectorStoreService
 from utils.logger_handler import logger
@@ -93,8 +97,7 @@ with st.sidebar:
     )
     if user_id_input != st.session_state.user_id:
         st.session_state.user_id = user_id_input
-        set_current_user_id(user_id_input)
-        st.success(f"✅ 已切换用户: {user_id_input}")
+        st.success(f"✅ 当前会话用户已切换为: {user_id_input}")
 
     st.divider()
 
@@ -145,10 +148,38 @@ with st.sidebar:
         with st.spinner("正在初始化 Agent..."):
             try:
                 st.session_state.agent = ReactAgent()
-                set_current_user_id(st.session_state.user_id)
                 st.success("✅ Agent 初始化完成！")
             except Exception as e:
                 st.error(f"❌ 初始化失败: {str(e)}\n\n请检查 API Key 配置。")
+
+    st.divider()
+
+    # 工具调用观测面板（@monitor_tool 实时 Trace 与聚合指标）
+    st.markdown("### 📊 工具调用观测面板")
+    metrics = get_tool_metrics_summary()
+    m_col1, m_col2 = st.columns(2)
+    m_col1.metric("总调用", metrics["total_calls"])
+    m_col2.metric("失败次数", metrics["error_count"])
+    st.caption(
+        f"平均耗时: {metrics['avg_duration_ms']} ms · 峰值: {metrics['max_duration_ms']} ms"
+    )
+    if metrics["by_tool"]:
+        with st.expander("按工具统计与最近 Trace", expanded=False):
+            for t_name, t_stat in metrics["by_tool"].items():
+                st.write(
+                    f"- `{t_name}`: {t_stat['calls']} 次 "
+                    f"(成功 {t_stat['success']} / 失败 {t_stat['errors']}, "
+                    f"均耗时 {t_stat['avg_duration_ms']} ms)"
+                )
+            recent_traces = get_tool_traces(limit=8)
+            if recent_traces:
+                st.markdown("**最近调用链:**")
+                for tr in reversed(recent_traces):
+                    icon = "✅" if tr["status"] == "success" else "❌"
+                    st.caption(f"{icon} `{tr['tool']}` · {tr['duration_ms']} ms")
+    if st.button("🧹 清空观测 Trace", use_container_width=True):
+        clear_tool_traces()
+        st.rerun()
 
     st.divider()
     st.markdown("""
@@ -229,7 +260,6 @@ if user_input:
         with st.spinner("正在初始化 Agent..."):
             try:
                 st.session_state.agent = ReactAgent()
-                set_current_user_id(st.session_state.user_id)
             except Exception as e:
                 error_msg = f"❌ Agent 初始化失败，请检查 API Key 配置。\n\n错误详情：{str(e)}"
                 with st.chat_message("assistant"):
@@ -247,7 +277,11 @@ if user_input:
             history = st.session_state.messages[:-1]
 
             with st.spinner("🤔 思考中..."):
-                for chunk in st.session_state.agent.execute_stream(user_input, history):
+                for chunk in st.session_state.agent.execute_stream(
+                    user_input,
+                    history,
+                    user_id=st.session_state.user_id,
+                ):
                     full_response += chunk
                     response_placeholder.markdown(full_response + "▌")
 

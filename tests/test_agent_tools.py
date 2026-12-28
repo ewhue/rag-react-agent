@@ -9,28 +9,21 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-ZHISAOTONG_DIR = REPO_ROOT / "zhisaotong"
-if str(ZHISAOTONG_DIR) not in sys.path:
-    sys.path.insert(0, str(ZHISAOTONG_DIR))
-
-from agent import react_agent as react_agent_module  # noqa: E402
-from agent.react_agent import ALL_TOOLS, ReactAgent  # noqa: E402
-from agent.tools import agent_tools  # noqa: E402
-from agent.tools.middleware import (  # noqa: E402
+from agent import react_agent as react_agent_module
+from agent.react_agent import ALL_TOOLS, ReactAgent
+from agent.tools import agent_tools
+from agent.tools.middleware import (
     clear_tool_traces,
     get_tool_metrics_summary,
     get_tool_traces,
     monitor_tool,
 )
-from rag import rag_service as rag_service_module  # noqa: E402
+from rag import rag_service as rag_service_module
 
 
 @pytest.fixture(autouse=True)

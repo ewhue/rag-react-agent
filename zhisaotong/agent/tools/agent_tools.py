@@ -2,11 +2,13 @@
 Agent 工具集 - 智扫通 Agent 可调用的全部工具
 包括：RAG检索、天气查询、用户位置、用户ID、当前月份、结构化设备遥测与维保记录
 """
+import contextvars
 import hashlib
 import json
 import os
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 from langchain_core.tools import tool
@@ -169,6 +171,26 @@ def compute_telemetry_diagnostics(record: dict[str, Any]) -> dict[str, Any]:
             "reason": f"清扫覆盖率 {coverage_rate}% 偏低，建议检查地面障碍物与传感器清洁情况",
         })
 
+    # 可选硬件控制安全阈值校验（向后兼容未上报字段）
+    safety_recommendations: list[str] = []
+    motor_current_a = record.get("motor_current_a")
+    if isinstance(motor_current_a, (int, float)) and float(motor_current_a) > 2.8:
+        alerts.append({
+            "component": "motor_stall",
+            "severity": "critical",
+            "reason": f"主刷/驱动电机峰值电流 {motor_current_a:.2f}A 超过 2.8A 安全阈值，疑似机械堵转",
+        })
+        safety_recommendations.append("触发 PWM 占空比限幅并执行 500ms 反转退绕保护，若连续 3 次堵转则停机告警")
+
+    battery_temp_c = record.get("battery_temp_c")
+    if isinstance(battery_temp_c, (int, float)) and float(battery_temp_c) > 52.0:
+        alerts.append({
+            "component": "battery_thermal",
+            "severity": "critical",
+            "reason": f"电池包温度 {battery_temp_c:.1f}°C 超过 52.0°C 上限，存在热降额风险",
+        })
+        safety_recommendations.append("强制切换至低功耗回充模式并限制吸力档位功率降额运行")
+
     health_index = round(sum(life_values) / len(life_values), 1) if life_values else 100.0
     has_critical = any(a["severity"] == "critical" for a in alerts)
     if has_critical or health_index < 45.0:
@@ -178,7 +200,7 @@ def compute_telemetry_diagnostics(record: dict[str, Any]) -> dict[str, Any]:
     else:
         overall_status = "良好"
 
-    return {
+    result_diag = {
         "computed_clean_rate_percent": computed_clean_rate,
         "cleaning_efficiency_m2_per_hour": efficiency_m2_per_h,
         "avg_runtime_hours_per_clean_day": avg_hours_per_clean_day,
@@ -187,6 +209,9 @@ def compute_telemetry_diagnostics(record: dict[str, Any]) -> dict[str, Any]:
         "maintenance_alerts": alerts,
         "overall_health_status": overall_status,
     }
+    if safety_recommendations:
+        result_diag["safety_recommendations"] = safety_recommendations
+    return result_diag
 
 
 def build_deterministic_telemetry_fixture(user_id: str, month: str) -> dict[str, Any]:
@@ -404,11 +429,12 @@ def get_user_location() -> str:
     支持通过环境变量 ZST_USER_LOCATION 覆盖；离线时基于用户画像返回确定性夹具。
     无需传入参数，直接触发即可。
     """
-    logger.info(f"[Tool:get_user_location] 获取用户位置 user_id={_current_user_id}")
+    uid = get_current_user_id()
+    logger.info(f"[Tool:get_user_location] 获取用户位置 user_id={uid}")
     env_city = os.getenv("ZST_USER_LOCATION", "").strip()
     if env_city:
         payload = {
-            "user_id": _current_user_id,
+            "user_id": uid,
             "city": env_city,
             "region": "自定义",
             "climate_hint": "已通过环境变量 ZST_USER_LOCATION 接入用户所在城市配置。",
@@ -417,13 +443,13 @@ def get_user_location() -> str:
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
-    profile = _USER_LOCATION_FIXTURES.get(_current_user_id)
+    profile = _USER_LOCATION_FIXTURES.get(uid)
     if profile is None:
-        digest = _stable_digest(f"location:{_current_user_id}")
+        digest = _stable_digest(f"location:{uid}")
         profile = _FALLBACK_CITIES[digest[0] % len(_FALLBACK_CITIES)]
 
     payload = {
-        "user_id": _current_user_id,
+        "user_id": uid,
         **profile,
         "data_source": "deterministic fixture",
         "is_simulated": True,
@@ -432,17 +458,34 @@ def get_user_location() -> str:
 
 
 # ─────────────────────────────────────────────
-# 4. 用户 ID 获取工具
+# 4. 用户 ID 获取工具（基于 ContextVar 实现协程与线程并发隔离）
 # ─────────────────────────────────────────────
-# 全局 session 用户 ID（由 app.py 在会话开始时注入）
-_current_user_id: str = "1001"
+_current_user_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "zst_current_user_id",
+    default="1001",
+)
 
 
-def set_current_user_id(user_id: str):
-    """设置当前会话的用户 ID（由 Streamlit 会话调用）"""
-    global _current_user_id
-    _current_user_id = user_id
-    logger.info(f"[UserID] 当前用户设置为: {user_id}")
+def get_current_user_id() -> str:
+    """获取当前异步任务/线程上下文绑定的用户 ID。"""
+    return _current_user_id_var.get()
+
+
+def set_current_user_id(user_id: str) -> contextvars.Token[str]:
+    """设置当前上下文的用户 ID 并返回可重置的 ContextVar Token。"""
+    token = _current_user_id_var.set(str(user_id))
+    logger.info(f"[UserID] 当前上下文用户设置为: {user_id}")
+    return token
+
+
+@contextmanager
+def user_context(user_id: str):
+    """在作用域内安全绑定并自动恢复 user_id 上下文，彻底杜绝并发串号。"""
+    token = _current_user_id_var.set(str(user_id))
+    try:
+        yield str(user_id)
+    finally:
+        _current_user_id_var.reset(token)
 
 
 @tool
@@ -453,8 +496,9 @@ def get_user_id() -> str:
     无需传入参数，直接触发即可。
     适用场景：需要查询用户专属数据、生成个性化报告时，先调用此工具确认用户身份。
     """
-    logger.info(f"[Tool:get_user_id] 当前用户ID: {_current_user_id}")
-    return f"当前用户ID：{_current_user_id}"
+    uid = get_current_user_id()
+    logger.info(f"[Tool:get_user_id] 当前用户ID: {uid}")
+    return f"当前用户ID：{uid}"
 
 
 # ─────────────────────────────────────────────

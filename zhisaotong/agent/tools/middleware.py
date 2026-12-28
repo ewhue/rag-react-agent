@@ -3,6 +3,7 @@
 """
 import functools
 import json
+import re
 import threading
 import time
 from collections import deque
@@ -151,6 +152,8 @@ def monitor_tool(func=None, *, raise_on_error: bool = False):
                         "status": "error",
                         "tool": tool_name,
                         "error_type": type(exc).__name__,
+                        "error_code": f"TOOL_{type(exc).__name__.upper()}",
+                        "retryable": False,
                         "message": f"工具 {tool_name} 执行失败，已安全降级处理：{exc}",
                         "duration_ms": elapsed_ms,
                     },
@@ -195,24 +198,44 @@ REPORT_KEYWORDS = [
 ]
 
 
+# 否定前缀匹配（防止“别生成本月报告，快查 E003 报错”误触发报告模式）
+_NEGATION_RE = re.compile(
+    r"(不要|别|不用|无需|不必|取消|不是|暂不|停止)\s*(生成|查看|导出|做|看)?\s*[^\s，,。；;]{0,8}$"
+)
+
+
 def report_prompt_switch(user_message: str) -> tuple[str, bool]:
     """
-    根据用户消息内容，判断是否需要切换到报告生成模式
-    
+    根据用户消息内容，结合否定语境校验判断是否切换到报告生成模式。
+
     Returns:
         (prompt_mode, is_report_mode)
         prompt_mode: "report" 或 "main"
         is_report_mode: True 表示报告模式
     """
-    msg_lower = user_message.lower()
-    is_report = any(kw in msg_lower for kw in REPORT_KEYWORDS)
+    msg_lower = (user_message or "").lower()
+    clauses = [c.strip() for c in re.split(r"[，,。；;！!?？\n]+", msg_lower) if c.strip()]
+
+    is_report = False
+    for clause in clauses:
+        matched_positions = [clause.find(kw) for kw in REPORT_KEYWORDS if kw in clause]
+        if not matched_positions:
+            continue
+        first_pos = min(matched_positions)
+        prefix = clause[:first_pos]
+        if _NEGATION_RE.search(prefix) or any(
+            neg in prefix[-10:] for neg in ("不要", "别", "不用", "无需", "不必", "取消", "暂不", "停止")
+        ):
+            logger.info(f"[Middleware] 检测到报告否定指令，保持主模式: {clause[:50]}")
+            continue
+        is_report = True
+        break
 
     if is_report:
         logger.info(f"[Middleware] 🔀 切换到报告模式 | 触发词匹配: {user_message[:50]}")
         return "report", True
-    else:
-        logger.debug(f"[Middleware] 使用主对话模式")
-        return "main", False
+    logger.debug("[Middleware] 使用主对话模式")
+    return "main", False
 
 
 # ─────────────────────────────────────────────

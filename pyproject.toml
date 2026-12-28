@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zhisaotong-agent"
+version = "0.2.0"
+description = "RAG + ReAct Tool-Calling Agent for smart robot customer service and telemetry diagnostics"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "langchain>=0.3.0",
+    "langchain-core>=0.3.0",
+    "langchain-community>=0.3.0",
+    "langchain-openai>=0.2.0",
+    "langchain-text-splitters>=0.3.0",
+    "langchain-chroma>=0.1.0",
+    "langchain-classic>=1.0.0",
+    "chromadb>=0.5.0",
+    "streamlit>=1.40.0",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0.0",
+    "pypdf>=4.0.0",
+]
+
+[project.optional-dependencies]
+dashscope = ["dashscope>=1.20.0"]
+dev = ["pytest>=8.0.0"]
+
+[tool.setuptools.packages.find]
+where = ["zhisaotong"]
+
+[tool.pytest.ini_options]
+pythonpath = ["zhisaotong"]
+testpaths = ["tests"]
